@@ -1,0 +1,15 @@
+# Secretos y claves (NUNCA subir)
+.env
+
+# Entorno virtual
+venv/
+.venv/
+
+# Caché y temporales de Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Audios temporales
+*.mp3
+*.wav
