@@ -82,6 +82,11 @@ class Cerebro(QObject):
         self._peticion_id += 1
         self._pensando = False
 
+    def reiniciar(self):
+        """Olvida la conversación actual y cancela cualquier petición en curso."""
+        self.cancelar()
+        self._ultimo_id = None
+
     def pensar(self, mensaje: str):
         if self._pensando or not mensaje.strip():
             return

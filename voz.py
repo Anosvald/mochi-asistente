@@ -16,7 +16,7 @@ VELOCIDAD_DEFAULT = "+10%"
 class Voz(QObject):
     empezo_a_hablar = pyqtSignal()
     termino_de_hablar = pyqtSignal()
-    _audio_listo = pyqtSignal(str)
+    _audio_listo = pyqtSignal(str, int)   # (ruta del mp3, número de generación)
 
     def __init__(
         self,
@@ -30,6 +30,7 @@ class Voz(QObject):
         self.velocidad = velocidad
         self._hablando = False
         self._archivo_actual = None
+        self._generacion = 0   # sirve para descartar audios de frases canceladas
 
         # Reproductor nativo de PyQt6 (sin pygame)
         self._player = QMediaPlayer(self)
@@ -50,20 +51,36 @@ class Voz(QObject):
         if self._hablando or not texto.strip():
             return
         self._hablando = True
+        self._generacion += 1
         threading.Thread(
-            target=self._generar_en_hilo, args=(texto,), daemon=True
+            target=self._generar_en_hilo, args=(texto, self._generacion), daemon=True
         ).start()
 
-    def _generar_en_hilo(self, texto: str):
+    def detener(self):
+        """Corta lo que esté diciendo (o generando) sin emitir termino_de_hablar."""
+        self._generacion += 1
+        self._hablando = False
+        self._player.stop()
+        self._player.setSource(QUrl())
+        self._limpiar_archivo()
+
+    def _generar_en_hilo(self, texto: str, gen: int):
+        ruta = None
         try:
             fd, ruta = tempfile.mkstemp(suffix=".mp3", prefix="fantasma_")
             os.close(fd)
             asyncio.run(self._guardar_mp3(texto, ruta))
-            self._audio_listo.emit(ruta)
+            self._audio_listo.emit(ruta, gen)
         except Exception as e:
             print(f"[Error al generar voz]: {e}")
-            self._hablando = False
-            self.termino_de_hablar.emit()
+            if ruta and os.path.exists(ruta):
+                try:
+                    os.remove(ruta)
+                except OSError:
+                    pass
+            if gen == self._generacion:
+                self._hablando = False
+                self.termino_de_hablar.emit()
 
     async def _guardar_mp3(self, texto: str, ruta: str):
         comunicador = edge_tts.Communicate(
@@ -74,7 +91,13 @@ class Voz(QObject):
         )
         await comunicador.save(ruta)
 
-    def _reproducir(self, ruta: str):
+    def _reproducir(self, ruta: str, gen: int):
+        if gen != self._generacion:        # frase cancelada: se descarta
+            try:
+                os.remove(ruta)
+            except OSError:
+                pass
+            return
         self._archivo_actual = ruta
         self._player.setSource(QUrl.fromLocalFile(ruta))
         self.empezo_a_hablar.emit()

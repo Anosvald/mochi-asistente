@@ -1,16 +1,15 @@
 """
-jarvis.py - Fantasmita mago kawaii para escritorio (solo PyQt6 + QPainter).
+fantasma.py - Fantasmita mago kawaii (Mochi) dibujado solo con PyQt6 + QPainter.
 
 Controles:
-  - Clic izquierdo ........ reacciona (emite la señal `clicado`)
-  - Clic rápido repetido .. se sorprende y luego se molesta tiernamente
-  - Arrastrar ............. lo mueves por la pantalla; al soltar rebota
-  - Mantener clic derecho . se cierra (aparece un anillo de progreso)
-  - Teclas 1-4 (demo) ..... reposo / escuchando / pensando / hablando
+  - Clic izquierdo ... reacciona (emite `clicado`); muchos seguidos lo sorprenden/molestan
+  - Arrastrar ........ lo mueves por la pantalla; al soltar da un saltito
+  - Clic derecho ..... emite `menu_solicitado(posición_global)`
+  - Cerrar ........... (Alt+F4, etc.) NO se cierra: emite `cierre_solicitado`.
+                       Quien orqueste debe llamar a `permitir_cierre()` y salir.
 
-API para tu IA:
+API:
     fantasma.set_estado("reposo" | "escuchando" | "pensando" | "hablando")
-    fantasma.clicado.connect(tu_funcion)   # clic normal, sin arrastrar
 """
 
 import sys
@@ -19,9 +18,9 @@ import random
 from time import perf_counter
 
 from PyQt6.QtWidgets import QApplication, QWidget
-from PyQt6.QtCore import Qt, QTimer, QPointF, QRectF, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, QPoint, QPointF, QRectF, pyqtSignal
 from PyQt6.QtGui import (
-    QPainter, QColor, QPen, QBrush, QPainterPath,
+    QGuiApplication, QPainter, QColor, QPen, QBrush, QPainterPath,
     QRadialGradient, QLinearGradient, QPolygonF,
 )
 
@@ -51,7 +50,6 @@ REACCIONES = {
     "soltado":     ("big",   "w",    1.5, 0.90, None),        # 0w0
     "feliz":       ("happy", "w",    1.5, 1.20, None),        # ^w^
     "arrastrando": ("ring",  "o",    1.0, 0.0,  None),        # °o°
-    "cerrando":    ("arrow", "o",    0.8, 0.0,  None),        # >o<
 }
 
 
@@ -88,7 +86,9 @@ class Resorte:
 
 
 class Fantasma(QWidget):
-    clicado = pyqtSignal()   # clic normal (sin arrastrar)
+    clicado = pyqtSignal()                 # clic normal (sin arrastrar)
+    menu_solicitado = pyqtSignal(QPoint)   # clic derecho (posición global)
+    cierre_solicitado = pyqtSignal()       # intento de cerrar la ventana
 
     def __init__(self):
         super().__init__()
@@ -103,7 +103,6 @@ class Fantasma(QWidget):
 
         # Estado lógico
         self._estado = "reposo"
-        self._estado_t0 = 0.0
 
         # Tiempo
         self.t = 0.0
@@ -132,8 +131,7 @@ class Fantasma(QWidget):
         self._clicks = []
         self._reac = None
         self._reac_fin = 0.0
-        self._cierre_ini = None
-        self._cierre_prog = 0.0
+        self._puede_cerrar = False
         self._ult_x = 0
         self._vx = 0.0
 
@@ -154,7 +152,6 @@ class Fantasma(QWidget):
             raise ValueError(f"Estado inválido: {estado!r}. Usa uno de {ESTADOS}")
         if estado != self._estado:
             self._estado = estado
-            self._estado_t0 = self.t
 
     # ─────────────────────── Lógica / animación ───────────────────────
     def _reaccionar(self, nombre):
@@ -180,8 +177,7 @@ class Fantasma(QWidget):
         t = self.t
 
         # Fin de reacciones temporales
-        if self._reac and t >= self._reac_fin and not self._dragging \
-                and self._cierre_ini is None:
+        if self._reac and t >= self._reac_fin and not self._dragging:
             sig = REACCIONES[self._reac][4]
             self._reac = None
             if sig:
@@ -238,22 +234,10 @@ class Fantasma(QWidget):
         for r in (self.sq, self.tilt, self.varita, self.sombrero, self.hop):
             r.paso(dt)
 
-        # Cierre con clic derecho sostenido
-        if self._cierre_ini is not None:
-            self._cierre_prog = clamp((t - self._cierre_ini) / 0.8, 0, 1)
-            if self._cierre_prog >= 1:
-                QApplication.quit()
-                return
-        else:
-            self._cierre_prog = 0.0
-
         self.update()
 
     def _cara(self):
-        """Devuelve (ojos, boca, rubor, mirada) según el contexto actual."""
-        if self._cierre_ini is not None:
-            o, b, r, _, _ = REACCIONES["cerrando"]
-            return o, b, r
+        """Devuelve (ojos, boca, rubor) según el contexto actual."""
         if self._dragging:
             o, b, r, _, _ = REACCIONES["arrastrando"]
             return o, b, r
@@ -274,14 +258,6 @@ class Fantasma(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         t = self.t
-
-        # Anillo de progreso al mantener clic derecho
-        if self._cierre_prog > 0:
-            p.setPen(lapiz(QColor(235, 150, 160, 200), 5))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawArc(QRectF(12, 22, 276, 276), 90 * 16,
-                      int(-self._cierre_prog * 360 * 16))
-            p.setOpacity(1 - 0.45 * self._cierre_prog)
 
         p.translate(ORIGEN)
         p.scale(ESC, ESC)
@@ -559,9 +535,7 @@ class Fantasma(QWidget):
 
     # ─────────────────────── Ratón ───────────────────────
     def mousePressEvent(self, e):
-        if e.button() == Qt.MouseButton.RightButton:
-            self._cierre_ini = self.t
-        elif e.button() == Qt.MouseButton.LeftButton:
+        if e.button() == Qt.MouseButton.LeftButton:
             self._press_pos = e.globalPosition().toPoint()
             self._offset = self._press_pos - self.frameGeometry().topLeft()
             self._dragging = False
@@ -580,7 +554,7 @@ class Fantasma(QWidget):
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.MouseButton.RightButton:
-            self._cierre_ini = None
+            self.menu_solicitado.emit(e.globalPosition().toPoint())
             return
         if e.button() != Qt.MouseButton.LeftButton:
             return
@@ -606,25 +580,30 @@ class Fantasma(QWidget):
             self._reaccionar("click")
         self.clicado.emit()
 
-    # Demo: cambiar de estado con el teclado (puedes borrarlo)
-    def keyPressEvent(self, e):
-        teclas = {Qt.Key.Key_1: "reposo", Qt.Key.Key_2: "escuchando",
-                  Qt.Key.Key_3: "pensando", Qt.Key.Key_4: "hablando"}
-        if e.key() in teclas:
-            self.set_estado(teclas[e.key()])
+    # ─────────────────────── Cierre ───────────────────────
+    def permitir_cierre(self):
+        """Autoriza que la ventana se cierre de verdad (úsalo justo antes de salir)."""
+        self._puede_cerrar = True
+
+    def closeEvent(self, e):
+        # Si Windows se está apagando, no hay que estorbar.
+        app = QGuiApplication.instance()
+        if self._puede_cerrar or (app is not None and app.isSavingSession()):
+            e.accept()
+        else:
+            e.ignore()
+            self.cierre_solicitado.emit()
 
 
 if __name__ == "__main__":
+    # Prueba suelta del fantasma (sin voz ni IA)
     app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
     fantasma = Fantasma()
-
-    # Colócalo abajo a la derecha de la pantalla
+    fantasma.cierre_solicitado.connect(lambda: (fantasma.permitir_cierre(), app.quit()))
+    fantasma.menu_solicitado.connect(lambda pos: print("menú en", pos))
+    fantasma.clicado.connect(lambda: print("clic normal"))
     area = app.primaryScreen().availableGeometry()
     fantasma.move(area.right() - ANCHO - 20, area.bottom() - ALTO - 10)
     fantasma.show()
-
-    # Ejemplo de conexión para tu IA:
-    # fantasma.clicado.connect(lambda: fantasma.set_estado("escuchando"))
-    fantasma.clicado.connect(lambda: print("clic normal"))
-
     sys.exit(app.exec())
